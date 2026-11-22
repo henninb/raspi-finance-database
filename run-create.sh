@@ -34,10 +34,10 @@ read -r x
 echo "$x" > /dev/null
 
 echo enter postgres user password to add finance_db objects
-psql -h "${server}" -p "${port}" -d postgres -U henninb < finance_db-create.sql | tee -a "finance_db-create-${date}.log"
+psql -X -v ON_ERROR_STOP=1 -h "${server}" -p "${port}" -d postgres -U henninb -f finance_db-create.sql 2>&1 | tee -a "finance_db-create-${date}.log"
 
 echo enter postgres user password to add finance_test_db objects
-psql -h "${server}" -p "${port}" -d postgres -U henninb < finance_test_db-create.sql | tee -a "finance_test_db-create-${date}.log"
+psql -X -v ON_ERROR_STOP=1 -h "${server}" -p "${port}" -d postgres -U henninb -f finance_test_db-create.sql 2>&1 | tee -a "finance_test_db-create-${date}.log"
 
 echo psql finance_db -U henninb -h "${server}" -p "${port}"
 echo psql finance_test_db -U henninb -h "${server}" -p "${port}"
