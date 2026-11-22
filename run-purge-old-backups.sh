@@ -18,7 +18,7 @@ script_name=$(basename "$0")
 log_file="finance-db-backup-${date}.log"
 exit_code=0
 
-# Logging helpers (aligned with run-backup.sh)
+# Logging helpers (aligned with run-backup.py)
 log_msg() {
     ts=$(date '+%Y-%m-%d %H:%M:%S')
     # shellcheck disable=SC3037

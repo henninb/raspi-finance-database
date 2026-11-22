@@ -20,7 +20,7 @@ from pathlib import Path
 # Constants
 # ---------------------------------------------------------------------------
 DEFAULT_PORT = 5432
-DEFAULT_VERSION = "v18.4"
+DEFAULT_VERSION = "v18.7"
 USERNAME = "henninb"
 DATE = datetime.now().strftime("%Y-%m-%d")
 
@@ -420,7 +420,7 @@ def export_import_table(
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Finance database backup script",
-        epilog="Example: %(prog)s 192.168.10.25 5432 v18.4",
+        epilog="Example: %(prog)s 192.168.10.25 5432 v18.7",
     )
     parser.add_argument("server", nargs="?", help="Source database server (default: auto-detect)")
     parser.add_argument("port", nargs="?", type=int, default=DEFAULT_PORT, help=f"Port (default: {DEFAULT_PORT})")
