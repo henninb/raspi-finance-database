@@ -26,8 +26,8 @@ BEGIN;
 --
 
 
--- Dumped from database version 18.4 (Debian 18.4-1.pgdg13+1)
--- Dumped by pg_dump version 18.6
+-- Dumped from database version 19.0 (Debian 19.0-2.pgdg13+1)
+-- Dumped by pg_dump version 19.0 (Debian 19.0-2.pgdg13+1)
 
 SET statement_timeout = 0;
 SET lock_timeout = 0;
@@ -1670,6 +1670,13 @@ CREATE INDEX idx_transaction_categories_owner ON public.t_transaction_categories
 
 
 --
+-- Name: idx_transaction_categories_transaction_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_transaction_categories_transaction_id ON public.t_transaction_categories USING btree (transaction_id);
+
+
+--
 -- Name: idx_transaction_date; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1836,6 +1843,22 @@ ALTER TABLE ONLY public.t_transfer
 
 ALTER TABLE ONLY public.t_receipt_image
     ADD CONSTRAINT fk_transaction FOREIGN KEY (owner, transaction_id) REFERENCES public.t_transaction(owner, transaction_id) ON UPDATE CASCADE;
+
+
+--
+-- Name: t_transaction_categories fk_transaction_categories_category; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.t_transaction_categories
+    ADD CONSTRAINT fk_transaction_categories_category FOREIGN KEY (category_id) REFERENCES public.t_category(category_id) ON DELETE CASCADE;
+
+
+--
+-- Name: t_transaction_categories fk_transaction_categories_transaction; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.t_transaction_categories
+    ADD CONSTRAINT fk_transaction_categories_transaction FOREIGN KEY (transaction_id) REFERENCES public.t_transaction(transaction_id) ON DELETE CASCADE;
 
 
 --

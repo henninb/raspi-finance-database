@@ -317,9 +317,13 @@ def live_counts(
 # kind). kind "zero": anything but 0 is a warning; "info": the value is reported.
 INTEGRITY_CHECKS: dict[str, list[tuple[str, tuple[str, ...], str, str]]] = {
     "finance_db": [
-        ("orphaned transaction categories", ("t_transaction_categories", "t_transaction"),
+        ("orphaned transaction categories (missing transaction)", ("t_transaction_categories", "t_transaction"),
          "SELECT count(*) FROM t_transaction_categories tc "
          "LEFT JOIN t_transaction t ON tc.transaction_id = t.transaction_id WHERE t.transaction_id IS NULL",
+         "zero"),
+        ("orphaned transaction categories (missing category)", ("t_transaction_categories", "t_category"),
+         "SELECT count(*) FROM t_transaction_categories tc "
+         "LEFT JOIN t_category c ON tc.category_id = c.category_id WHERE c.category_id IS NULL",
          "zero"),
         ("orphaned receipt images", ("t_receipt_image", "t_transaction"),
          "SELECT count(*) FROM t_receipt_image r "
