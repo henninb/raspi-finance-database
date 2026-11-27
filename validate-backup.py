@@ -350,6 +350,12 @@ def restore_test(
     temp_db = f"{db}_restore_test_{datetime.now():%Y%m%d_%H%M%S}"
     report.info(f"restore test: {path.name} -> {temp_db} on {server}:{port}")
     try:
+        major = pgtools.server_major(server, port, user, "postgres")
+        restore_cmd = pgtools.pg_restore_for(path, report.logger, TIMEOUT, server_major=major)
+    except pgtools.ToolError as exc:
+        report.error(f"restore test: no pg_restore that can restore into {server}: {exc}")
+        return
+    try:
         psql_value(server, port, user, "postgres", f'CREATE DATABASE "{temp_db}"')
     except RuntimeError as exc:
         report.error(f"restore test: cannot create {temp_db}: {exc}")
@@ -357,7 +363,7 @@ def restore_test(
     try:
         try:
             result = subprocess.run(
-                [*PG_RESTORE, "-h", server, "-p", str(port), "-U", user, "-d", temp_db,
+                [*restore_cmd, "-h", server, "-p", str(port), "-U", user, "-d", temp_db,
                  "--no-owner", "--no-privileges", str(path)],
                 capture_output=True, text=True, timeout=TIMEOUT, env=pgtools.env_for(server, port, user, temp_db),
             )

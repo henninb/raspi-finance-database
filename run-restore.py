@@ -4,6 +4,10 @@
 Both databases are DROPPED and recreated from the archive, so the script asks
 you to type the server name to confirm (or pass --yes).
 
+Production guard: a server that is, or resolves to the same address as, one of
+PRODUCTION_HOSTS is refused unless --production is given, and then the typed
+confirmation is always required (--yes does not count for production).
+
 Order of work, so a bad archive never costs you the existing databases:
   1. read the whole archive with pg_restore (pgtools picks the local pg_restore,
      or pg-container.sh when the archive is newer than the local one can read)
@@ -20,6 +24,7 @@ import argparse
 import logging
 import re
 import shutil
+import socket
 import subprocess
 import sys
 from datetime import date
@@ -34,6 +39,18 @@ TARGETS = ("finance_db", "finance_test_db")
 CORE_TABLES = ("t_account", "t_transaction", "t_category", "t_description")
 OPTIONAL_TABLES = ("t_medical_provider", "t_family_member", "t_medical_expense")
 TIMEOUT = 1800  # seconds per pg_restore call
+
+# The production PostgreSQL, reached through the reverse proxy
+# (postgresql.bhenning.com -> 192.168.10.12) or directly on debian-dockerserver
+# (finance-db.lan -> 192.168.10.10). Names are also resolved at run time, so an
+# alias or IP that reaches the same address is caught too.
+PRODUCTION_HOSTS = (
+    "postgresql.bhenning.com",
+    "finance-db.lan",
+    "debian-dockerserver",
+    "192.168.10.12",
+    "192.168.10.10",
+)
 
 TOC_DATA_RE = re.compile(r"^\d+; \d+ \d+ TABLE DATA (?P<schema>\S+) (?P<table>\S+) ")
 
@@ -61,8 +78,26 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("server", nargs="?", default=DEFAULT_SERVER, help=f"database server (default {DEFAULT_SERVER})")
     p.add_argument("port", nargs="?", type=int, default=DEFAULT_PORT, help=f"port (default {DEFAULT_PORT})")
     p.add_argument("--user", default=DEFAULT_USER, help=f"database user (default {DEFAULT_USER})")
-    p.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    p.add_argument("--yes", action="store_true",
+                   help="do not ask for confirmation (ignored for production)")
+    p.add_argument("--production", action="store_true",
+                   help="allow restoring into the production server (still asks for confirmation)")
     return p.parse_args()
+
+
+def addresses(host: str) -> set[str]:
+    try:
+        return {info[4][0] for info in socket.getaddrinfo(host, None)}
+    except (socket.gaierror, UnicodeError):
+        return set()
+
+
+def is_production(server: str) -> bool:
+    """True if server names a production host or resolves to one of its addresses."""
+    if server.lower().rstrip(".") in PRODUCTION_HOSTS:
+        return True
+    production = set().union(*(addresses(h) for h in PRODUCTION_HOSTS))
+    return bool(addresses(server) & production)
 
 
 # ---------------------------------------------------------------------------
@@ -152,7 +187,9 @@ def read_archive(pg_restore: list[str], path: Path, logger: logging.Logger) -> t
     return header, tables
 
 
-def confirm(args: argparse.Namespace, header: dict[str, str], logger: logging.Logger) -> None:
+def confirm(
+    args: argparse.Namespace, header: dict[str, str], production: bool, logger: logging.Logger
+) -> None:
     open_sessions = psql(
         args.server, args.port, args.user, "postgres",
         "SELECT count(*) FROM pg_stat_activity WHERE datname IN ("
@@ -165,6 +202,21 @@ def confirm(args: argparse.Namespace, header: dict[str, str], logger: logging.Lo
                        "stop the applications using them first.")
     if header.get("dbname") not in (None, "finance_db"):
         logger.warning(f"The archive was dumped from database '{header['dbname']}', not finance_db.")
+
+    if production:
+        logger.warning("THIS IS THE PRODUCTION SERVER: the live finance data will be replaced by this backup.")
+        logger.warning("Take a fresh backup first (./run-backup.py) unless that is what failed.")
+        if args.yes:
+            logger.warning("--yes is ignored for production; typed confirmation is required")
+        if not sys.stdin.isatty():
+            raise RestoreError("production restore needs a terminal for the typed confirmation; nothing was changed", 1)
+        expected = "restore production"
+        answer = input(f"Type '{expected}' to replace production finance_db and finance_test_db: ").strip()
+        if answer != expected:
+            raise RestoreError("not confirmed; nothing was changed", 1)
+        logger.info("Production restore confirmed")
+        return
+
     if args.yes:
         logger.info("Confirmation skipped (--yes)")
         return
@@ -239,14 +291,22 @@ def main() -> int:
     args = parse_args()
     logger = setup_logging()
     logger.info(f"Restore {args.backup} -> {', '.join(TARGETS)} on {args.server}:{args.port} as {args.user}")
+    production = is_production(args.server)
+    if production and not args.production:
+        logger.error(
+            f"{args.server} is the PRODUCTION database server; refusing to drop finance_db there. "
+            "Nothing was changed. If you really mean to replace production, rerun with --production."
+        )
+        return 1
     try:
         check_environment(args, logger)
         try:
-            pg_restore = pgtools.pg_restore_for(args.backup, logger, TIMEOUT)
+            major = pgtools.server_major(args.server, args.port, args.user, "postgres")
+            pg_restore = pgtools.pg_restore_for(args.backup, logger, TIMEOUT, server_major=major)
         except pgtools.ToolError as exc:
             raise RestoreError(f"no usable pg_restore: {exc}", 2) from exc
         header, tables = read_archive(pg_restore, args.backup, logger)
-        confirm(args, header, logger)
+        confirm(args, header, production, logger)
         for db in TARGETS:
             restore(args, pg_restore, db, logger)
         verify(args, tables, logger)

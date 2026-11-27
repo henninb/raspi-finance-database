@@ -62,6 +62,11 @@ databases. You confirm by typing the server name (`--yes` skips this). Afterward
 table is counted in both databases: the core tables must not be empty and the two
 databases must match.
 
+Production guard: the production server (`postgresql.bhenning.com`, `finance-db.lan`,
+`debian-dockerserver`, 192.168.10.12, 192.168.10.10, or any name resolving to those) is
+refused unless you pass `--production`, and then you must type `restore production`;
+`--yes` does not skip that. The list is `PRODUCTION_HOSTS` in `run-restore.py`.
+
 Exit status: 0 ok, 1 usage or file problem, 2 tools, 3 connection, 4 drop/create,
 5 restore, 6 verification.
 

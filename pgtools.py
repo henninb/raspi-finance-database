@@ -152,28 +152,45 @@ def pg_dump_for(major: int, logger: logging.Logger) -> list[str]:
     return container
 
 
-def pg_restore_for(archive: Path, logger: logging.Logger, timeout: int = 600) -> list[str]:
-    """A pg_restore that can read the archive.
+def pg_restore_for(
+    archive: Path, logger: logging.Logger, timeout: int = 600, server_major: int | None = None
+) -> list[str]:
+    """A pg_restore that can read the archive and, if server_major is given, restore into that server.
 
-    The local pg_restore is kept unless it is missing or rejects the archive as
-    too new; any other failure (a damaged archive) is left for the caller to
-    report, since a newer pg_restore would not help.
+    Like pg_dump, pg_restore refuses to connect to a server newer than itself,
+    so restoring into a database (-d) needs server_major; reading an archive
+    (-l, -f -) does not. The local pg_restore is kept unless it is missing, is
+    older than server_major, or rejects the archive as too new; any other
+    failure (a damaged archive) is left for the caller to report, since a newer
+    pg_restore would not help.
     """
     cmd, forced = _local("pg_restore")
     if shutil.which(cmd[0]):
+        local = tool_major(cmd)
         try:
             result = subprocess.run([*cmd, "-l", str(archive)], capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             return cmd  # the caller's own read will time out and report it
-        if result.returncode == 0 or "unsupported version" not in result.stderr:
-            logger.info(f"Using {describe(cmd)} (pg_restore {tool_major(cmd)})")
+        readable = result.returncode == 0 or "unsupported version" not in result.stderr
+        new_enough = server_major is None or (local is not None and local >= server_major)
+        if readable and new_enough:
+            logger.info(f"Using {describe(cmd)} (pg_restore {local})")
             return cmd
-        reason = f"local pg_restore {tool_major(cmd)} cannot read it ({result.stderr.strip()})"
+        if not readable:
+            reason = f"local pg_restore {local} cannot read it ({result.stderr.strip()})"
+        else:
+            reason = f"local pg_restore {local} is older than server {server_major}"
     else:
         reason = f"{cmd[0]} is not installed"
     if forced:
         raise ToolError(f"PG_RESTORE={os.environ['PG_RESTORE']}: {reason}")
 
     container = _container("pg_restore", "latest")
-    logger.info(f"{archive.name}: {reason}; using {describe(container)} (pg_restore {tool_major(container)})")
+    got = tool_major(container)
+    if server_major is not None and (got is None or got < server_major):
+        raise ToolError(
+            f"{describe(container)} gives pg_restore {got}, not >= server {server_major} "
+            "(image missing, or registry unreachable?)"
+        )
+    logger.info(f"{archive.name}: {reason}; using {describe(container)} (pg_restore {got})")
     return container
