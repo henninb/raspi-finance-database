@@ -10,13 +10,13 @@ import csv
 import logging
 import os
 import platform
-import re
-import shlex
 import shutil
 import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+
+import pgtools
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -25,12 +25,10 @@ DEFAULT_PORT = 5432
 DEFAULT_VERSION = "v19.0"
 USERNAME = "henninb"
 
-# pg_dump command. pg_dump refuses servers newer than itself, so when the local
-# pg_dump is older than the server (and PG_DUMP is not set), select_pg_dump()
-# switches to CONTAINER_PG_DUMP, which runs pg_dump from the postgres image.
-# Set PG_DUMP to force a specific command.
-PG_DUMP: list[str] = shlex.split(os.environ.get("PG_DUMP", "pg_dump"))
-CONTAINER_PG_DUMP = Path(__file__).resolve().parent / "pg_dump-container.sh"
+# pg_dump command, chosen by select_pg_dump() once the server version is known:
+# the local pg_dump, or pg-container.sh when the local one is older than the
+# server (see pgtools.py; PG_DUMP forces a specific command).
+PG_DUMP: list[str] = ["pg_dump"]
 DATE = datetime.now().strftime("%Y-%m-%d")
 
 # (table_name, order_by_column), in foreign-key dependency order.
@@ -185,7 +183,7 @@ def run_pg_dump(
     if "server version mismatch" in stderr:
         logger.error(
             "pg_dump is older than the server; unset PG_DUMP to let the script "
-            "fall back to pg_dump-container.sh, or point PG_DUMP at a newer pg_dump"
+            "fall back to pg-container.sh, or point PG_DUMP at a newer pg_dump"
         )
     return False
 
@@ -204,15 +202,14 @@ def run_scp(source: Path, dest: str, description: str, logger: logging.Logger) -
 def check_dependencies(logger: logging.Logger) -> bool:
     logger.info("Checking for required dependencies")
     ok = True
-    for tool in ("psql", PG_DUMP[0]):
+    # pg_dump itself is checked later by select_pg_dump(), which can fall back
+    # to the container when the local one is missing or too old.
+    for tool in ("psql",):
         if not shutil.which(tool):
             logger.error(f"{tool} not found — please install PostgreSQL client tools")
             ok = False
     if ok:
         logger.info("All required dependencies found")
-        result = subprocess.run([*PG_DUMP, "--version"], capture_output=True, text=True)
-        version = result.stdout.strip() or result.stderr.strip()
-        logger.info(f"pg_dump: {' '.join(PG_DUMP)} -> {version}")
     return ok
 
 
@@ -258,53 +255,14 @@ def table_exists(host: str, port: int, user: str, db: str, table: str) -> bool:
     return result.returncode == 0
 
 
-def pg_dump_major(cmd: list[str]) -> int | None:
-    """Major version of the pg_dump that cmd runs, or None if it cannot be determined."""
-    try:
-        result = subprocess.run([*cmd, "--version"], capture_output=True, text=True)
-    except OSError:
-        return None
-    match = re.search(r"\)\s*(\d+)", result.stdout)
-    return int(match.group(1)) if result.returncode == 0 and match else None
-
-
 def select_pg_dump(server: str, port: int, logger: logging.Logger) -> bool:
-    """Make sure PG_DUMP is at least the server's major version.
-
-    Falls back to CONTAINER_PG_DUMP when the local pg_dump is too old and
-    PG_DUMP was not set explicitly.
-    """
+    """Point PG_DUMP at a pg_dump at least as new as the server (see pgtools)."""
     global PG_DUMP
     try:
-        server_major = int(psql_query(server, port, USERNAME, "finance_db", "SHOW server_version_num")[0]) // 10000
-    except (RuntimeError, ValueError, IndexError) as exc:
-        logger.error(f"Cannot determine server version: {exc}")
+        PG_DUMP = pgtools.pg_dump_for(pgtools.server_major(server, port, USERNAME, "finance_db"), logger)
+    except pgtools.ToolError as exc:
+        logger.error(str(exc))
         return False
-
-    local_major = pg_dump_major(PG_DUMP)
-    if local_major is not None and local_major >= server_major:
-        logger.info(f"pg_dump {local_major} matches server {server_major}: using {' '.join(PG_DUMP)}")
-        return True
-
-    if "PG_DUMP" in os.environ:
-        logger.error(f"PG_DUMP={os.environ['PG_DUMP']} is pg_dump {local_major}, older than server {server_major}")
-        return False
-    if not CONTAINER_PG_DUMP.is_file() or not shutil.which("podman"):
-        logger.error(
-            f"pg_dump {local_major} is older than server {server_major}, and the fallback "
-            f"{CONTAINER_PG_DUMP.name} (needs podman) is not available"
-        )
-        return False
-
-    container_major = pg_dump_major([str(CONTAINER_PG_DUMP)])
-    if container_major is None or container_major < server_major:
-        logger.error(f"{CONTAINER_PG_DUMP.name} gives pg_dump {container_major}, older than server {server_major}")
-        return False
-    PG_DUMP = [str(CONTAINER_PG_DUMP)]
-    logger.info(
-        f"Local pg_dump {local_major} is older than server {server_major}: "
-        f"using {CONTAINER_PG_DUMP.name} (pg_dump {container_major})"
-    )
     return True
 
 

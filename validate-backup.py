@@ -9,6 +9,12 @@ no temporary database. Checks:
   3. row counts  - every table has a data section; empty tables are flagged
   4. regression  - row counts are compared with the previous backup
   5. live        - optionally compare row counts with the running database
+  6. restore test - optionally restore into a temporary database on a server,
+                    compare restored row counts and run integrity checks, then
+                    drop the temporary database (--restore-test SERVER)
+
+pg_restore must be able to read the archive; when the local one is too old
+(Arch lags PostgreSQL major releases) pgtools falls back to pg-container.sh.
 
 Exit status: 0 = passed (warnings allowed), 1 = validation failed, 2 = usage or
 environment problem.
@@ -16,7 +22,6 @@ environment problem.
 
 import argparse
 import logging
-import os
 import re
 import shutil
 import subprocess
@@ -28,6 +33,8 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import pgtools
+
 DEFAULT_USER = "henninb"
 DEFAULT_PORT = 5432
 DEFAULT_MAX_DROP = 0.10
@@ -35,6 +42,7 @@ DEFAULT_MIN_ROWS = 100
 DEFAULT_TIMEOUT = 600  # seconds per pg_restore call; it can spin forever on damaged archives
 
 TIMEOUT = DEFAULT_TIMEOUT
+PG_RESTORE: list[str] = ["pg_restore"]  # replaced by pgtools.pg_restore_for() in main()
 
 NAME_RE = re.compile(
     r"^(?P<db>[a-z_]+_db)-(?P<version>v[0-9][0-9.\-]*)-(?P<date>\d{4}-\d{2}-\d{2})(?:-(?P<seq>\d+))?\.tar$"
@@ -110,7 +118,7 @@ def check_tar(path: Path) -> int:
 
 def run_pg_restore(args: list[str]) -> subprocess.CompletedProcess:
     try:
-        return subprocess.run(["pg_restore", *args], capture_output=True, text=True, timeout=TIMEOUT)
+        return subprocess.run([*PG_RESTORE, *args], capture_output=True, text=True, timeout=TIMEOUT)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f"pg_restore did not finish within {TIMEOUT}s (damaged archive?)") from exc
 
@@ -138,7 +146,7 @@ def count_rows(path: Path) -> dict[str, int]:
     """Stream the data sections and count rows per table (schema-qualified)."""
     counts: dict[str, int] = {}
     with tempfile.TemporaryFile() as err:
-        proc = subprocess.Popen(["pg_restore", "-a", "-f", "-", str(path)], stdout=subprocess.PIPE, stderr=err)
+        proc = subprocess.Popen([*PG_RESTORE, "-a", "-f", "-", str(path)], stdout=subprocess.PIPE, stderr=err)
         timed_out = threading.Event()
 
         def kill() -> None:
@@ -284,11 +292,10 @@ def find_previous(path: Path) -> Path | None:
 # ---------------------------------------------------------------------------
 # Live database
 # ---------------------------------------------------------------------------
-def live_counts(server: str, port: int, user: str, db: str, tables: list[str]) -> dict[str, int]:
-    env = dict(os.environ)
-    pgpass = Path.home() / ".pgpass"
-    if pgpass.exists():
-        env["PGPASSFILE"] = str(pgpass)
+def live_counts(
+    server: str, port: int, user: str, db: str, tables: list[str], env: dict[str, str] | None = None
+) -> dict[str, int]:
+    env = env or pgtools.pg_env()
     sql = " UNION ALL ".join(
         f"SELECT '{t}', count(*) FROM public.\"{t}\"" for t in sorted(tables)
     )
@@ -300,6 +307,103 @@ def live_counts(server: str, port: int, user: str, db: str, tables: list[str]) -
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip())
     return {name: int(n) for name, n in (line.split("|") for line in result.stdout.splitlines() if line)}
+
+
+# ---------------------------------------------------------------------------
+# Restore test
+# ---------------------------------------------------------------------------
+# Integrity checks run on the restored copy, per database (carried over from the
+# old validate-backup.sh): (description, tables needed, SQL returning one value,
+# kind). kind "zero": anything but 0 is a warning; "info": the value is reported.
+INTEGRITY_CHECKS: dict[str, list[tuple[str, tuple[str, ...], str, str]]] = {
+    "finance_db": [
+        ("orphaned transaction categories", ("t_transaction_categories", "t_transaction"),
+         "SELECT count(*) FROM t_transaction_categories tc "
+         "LEFT JOIN t_transaction t ON tc.transaction_id = t.transaction_id WHERE t.transaction_id IS NULL",
+         "zero"),
+        ("orphaned receipt images", ("t_receipt_image", "t_transaction"),
+         "SELECT count(*) FROM t_receipt_image r "
+         "LEFT JOIN t_transaction t ON r.transaction_id = t.transaction_id WHERE t.transaction_id IS NULL",
+         "zero"),
+        ("transaction date range", ("t_transaction",),
+         "SELECT coalesce(min(transaction_date)::text || ' to ' || max(transaction_date)::text, 'no transactions') "
+         "FROM t_transaction",
+         "info"),
+    ],
+}
+
+
+def psql_value(server: str, port: int, user: str, db: str, sql: str) -> str:
+    result = subprocess.run(
+        ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-h", server, "-p", str(port), "-U", user, "-d", db, "-tA", "-c", sql],
+        capture_output=True, text=True, env=pgtools.env_for(server, port, user, db),
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip())
+    return result.stdout.strip()
+
+
+def restore_test(
+    report: Report, path: Path, counts: dict[str, int], server: str, port: int, user: str, db: str
+) -> None:
+    """Restore into a temporary database, compare it with the archive, then drop it."""
+    temp_db = f"{db}_restore_test_{datetime.now():%Y%m%d_%H%M%S}"
+    report.info(f"restore test: {path.name} -> {temp_db} on {server}:{port}")
+    try:
+        psql_value(server, port, user, "postgres", f'CREATE DATABASE "{temp_db}"')
+    except RuntimeError as exc:
+        report.error(f"restore test: cannot create {temp_db}: {exc}")
+        return
+    try:
+        try:
+            result = subprocess.run(
+                [*PG_RESTORE, "-h", server, "-p", str(port), "-U", user, "-d", temp_db,
+                 "--no-owner", "--no-privileges", str(path)],
+                capture_output=True, text=True, timeout=TIMEOUT, env=pgtools.env_for(server, port, user, temp_db),
+            )
+        except subprocess.TimeoutExpired:
+            report.error(f"restore test: pg_restore did not finish within {TIMEOUT}s")
+            return
+        if result.returncode == 0:
+            report.ok(f"restores cleanly into a temporary database on {server}")
+        else:
+            errors = [line for line in result.stderr.splitlines() if "error" in line.lower()]
+            report.error(f"restore test: pg_restore reported {len(errors) or 'unknown'} error(s)")
+            for line in errors[:5]:
+                report.info(line[:200])
+
+        try:
+            restored = live_counts(server, port, user, temp_db, list(counts), pgtools.env_for(server, port, user, temp_db))
+        except RuntimeError as exc:
+            report.error(f"restore test: cannot count restored rows: {exc}")
+            return
+        mismatched = [t for t in sorted(counts) if restored.get(t) != counts[t]]
+        for table in mismatched:
+            report.error(f"restore test: {table} has {restored.get(table)} rows restored, {counts[table]} in the archive")
+        if not mismatched:
+            report.ok(f"restored row counts match the archive ({len(counts)} tables)")
+
+        for name, needs, sql, kind in INTEGRITY_CHECKS.get(db, []):
+            if not all(t in counts for t in needs):
+                report.info(f"skipped {name}: needs {', '.join(needs)}")
+                continue
+            try:
+                value = psql_value(server, port, user, temp_db, sql)
+            except RuntimeError as exc:
+                report.warn(f"{name}: check failed: {exc}")
+                continue
+            if kind == "info":
+                report.info(f"{name}: {value}")
+            elif value == "0":
+                report.ok(f"no {name}")
+            else:
+                report.warn(f"{value} {name}")
+    finally:
+        try:
+            psql_value(server, port, user, "postgres", f'DROP DATABASE IF EXISTS "{temp_db}" WITH (FORCE)')
+            report.info(f"dropped {temp_db}")
+        except RuntimeError as exc:
+            report.warn(f"could not drop {temp_db}; drop it by hand: {exc}")
 
 
 # ---------------------------------------------------------------------------
@@ -393,8 +497,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--previous", help="previous backup to compare against, or 'none' (default: newest older backup alongside)")
     p.add_argument("--schema", type=Path, help="schema file to compare against (default: found from the backup name)")
     p.add_argument("--live", metavar="SERVER", help="also compare row counts with this running server")
-    p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port for --live (default {DEFAULT_PORT})")
-    p.add_argument("--user", default=DEFAULT_USER, help=f"user for --live (default {DEFAULT_USER})")
+    p.add_argument("--restore-test", metavar="SERVER",
+                   help="also restore into a temporary database on this server, check it, then drop it")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT,
+                   help=f"port for --live / --restore-test (default {DEFAULT_PORT})")
+    p.add_argument("--user", default=DEFAULT_USER, help=f"user for --live / --restore-test (default {DEFAULT_USER})")
     p.add_argument("--max-drop", type=float, default=DEFAULT_MAX_DROP,
                    help=f"largest allowed row-count drop as a fraction (default {DEFAULT_MAX_DROP})")
     p.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT,
@@ -405,13 +512,14 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
-    global TIMEOUT
+    global TIMEOUT, PG_RESTORE
     args = parse_args()
     TIMEOUT = args.timeout
     logger = setup_logging()
     report = Report(logger)
 
-    missing = [c for c in ("pg_restore", *(["psql"] if args.live else [])) if not shutil.which(c)]
+    # pg_restore is chosen below by pgtools, which can fall back to the container.
+    missing = [c for c in (["psql"] if args.live or args.restore_test else []) if not shutil.which(c)]
     if missing:
         logger.info(f"Missing required tools: {', '.join(missing)}")
         return 2
@@ -422,6 +530,12 @@ def main() -> int:
         report.error(f"{path} is missing or empty")
         return 1
     report.ok(f"file exists ({path.stat().st_size / 1024:.1f} KB)")
+
+    try:
+        PG_RESTORE = pgtools.pg_restore_for(path, logger, TIMEOUT)
+    except pgtools.ToolError as exc:
+        logger.info(f"No usable pg_restore: {exc}")
+        return 2
 
     m = NAME_RE.match(path.name)
     if not m:
@@ -491,6 +605,10 @@ def main() -> int:
                 check_live(report, counts, live_counts(args.live, args.port, args.user, m["db"], list(counts)), args.max_drop)
             except RuntimeError as exc:
                 report.error(f"live comparison failed: {exc}")
+
+    # 6. restore into a temporary database
+    if args.restore_test:
+        restore_test(report, path, counts, args.restore_test, args.port, args.user, m["db"] if m else "backup")
 
     return finish(report)
 
