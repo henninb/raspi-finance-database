@@ -9,8 +9,8 @@
 # Takes the same arguments as pg_dump and writes the dump to stdout:
 #   ./pg_dump-container.sh -h postgresql.bhenning.com -U henninb -F t -d finance_db > out.tar
 #
-# Used by run-backup.py via:
-#   PG_DUMP=./pg_dump-container.sh ./run-backup.py postgresql.bhenning.com 5432 v19.0
+# Used by run-backup.py automatically when the local pg_dump is older than the server;
+# PG_DUMP=./pg_dump-container.sh forces it.
 #
 # Environment:
 #   PG_DUMP_IMAGE  image to take pg_dump from (default docker.io/library/postgres:19.0)
