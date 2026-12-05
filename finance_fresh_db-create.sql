@@ -773,6 +773,46 @@ ALTER SEQUENCE public.t_role_role_id_seq OWNED BY public.t_role.role_id;
 
 
 --
+-- Name: t_small_balance; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.t_small_balance (
+    small_balance_id bigint NOT NULL,
+    account_id bigint NOT NULL,
+    owner text NOT NULL,
+    amount numeric(8,2) DEFAULT 1.00 NOT NULL,
+    day_of_month smallint,
+    charge_description text,
+    charge_category text,
+    active_status boolean DEFAULT true NOT NULL,
+    date_added timestamp without time zone DEFAULT now() NOT NULL,
+    date_updated timestamp without time zone DEFAULT now() NOT NULL,
+    CONSTRAINT ck_small_balance_amount_positive CHECK ((amount > (0)::numeric)),
+    CONSTRAINT ck_small_balance_charge_category_lowercase CHECK ((charge_category = lower(charge_category))),
+    CONSTRAINT ck_small_balance_day_of_month CHECK (((day_of_month >= 1) AND (day_of_month <= 31)))
+);
+
+
+--
+-- Name: t_small_balance_small_balance_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.t_small_balance_small_balance_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: t_small_balance_small_balance_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.t_small_balance_small_balance_id_seq OWNED BY public.t_small_balance.small_balance_id;
+
+
+--
 -- Name: t_token_blacklist; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1079,6 +1119,13 @@ ALTER TABLE ONLY public.t_role ALTER COLUMN role_id SET DEFAULT nextval('public.
 
 
 --
+-- Name: t_small_balance small_balance_id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.t_small_balance ALTER COLUMN small_balance_id SET DEFAULT nextval('public.t_small_balance_small_balance_id_seq'::regclass);
+
+
+--
 -- Name: t_token_blacklist token_blacklist_id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -1226,6 +1273,14 @@ ALTER TABLE ONLY public.t_role
 
 
 --
+-- Name: t_small_balance t_small_balance_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.t_small_balance
+    ADD CONSTRAINT t_small_balance_pkey PRIMARY KEY (small_balance_id);
+
+
+--
 -- Name: t_token_blacklist t_token_blacklist_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1311,6 +1366,14 @@ ALTER TABLE ONLY public.t_medical_expense
 
 ALTER TABLE ONLY public.t_reward
     ADD CONSTRAINT uk_reward_account_multiplier_category UNIQUE (account_id, multiplier, category);
+
+
+--
+-- Name: t_small_balance uk_small_balance_owner_account; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.t_small_balance
+    ADD CONSTRAINT uk_small_balance_owner_account UNIQUE (owner, account_id);
 
 
 --
@@ -1635,6 +1698,13 @@ CREATE INDEX idx_reward_owner_account ON public.t_reward USING btree (owner, acc
 
 
 --
+-- Name: idx_small_balance_owner; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_small_balance_owner ON public.t_small_balance USING btree (owner);
+
+
+--
 -- Name: idx_token_blacklist_expires_at; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1886,8 +1956,18 @@ ALTER TABLE ONLY public.t_reward
 
 
 --
+-- Name: t_small_balance t_small_balance_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.t_small_balance
+    ADD CONSTRAINT t_small_balance_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.t_account(account_id);
+
+
+--
 -- PostgreSQL database dump complete
 --
+
+
 
 
 

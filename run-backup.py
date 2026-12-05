@@ -42,6 +42,7 @@ STANDARD_TABLES: list[tuple[str, str]] = [
     ("t_validation_amount", "validation_id"),
     ("t_parameter", "parameter_id"),
     ("t_reward", "reward_id"),
+    ("t_small_balance", "small_balance_id"),
     ("t_transaction", "transaction_id"),
     ("t_transaction_categories", "transaction_id"),
     ("t_payment", "payment_id"),
